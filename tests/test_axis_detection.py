@@ -58,6 +58,32 @@ def test_raster(tmp_path, style):
     _check(raster.detect_ticks(pg, pg.get_drawings(), LOOSE))
 
 
+def test_raster_tinted_panel(tmp_path):
+    """ggplot2 default look: grey panel, white grid, no axis line, ticks outside."""
+    fig, ax = plt.subplots(figsize=(4, 3))
+    ax.plot([1, 2, 3, 4], [3, 1, 4, 2], "o", color="k")
+    ax.set_xlim(0, 5)
+    ax.set_ylim(0, 5)
+    ax.set_facecolor("#ebebeb")
+    ax.grid(True, color="white", lw=1.2)
+    ax.tick_params(color="#333333", length=2.75)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    p = tmp_path / "gg.pdf"
+    fig.savefig(p)
+    plt.close(fig)
+    src = pymupdf.open(p)[0]
+    doc = pymupdf.open()
+    pg = doc.new_page(width=288, height=216)
+    pg.insert_image(pg.rect, stream=src.get_pixmap(dpi=200).tobytes("png"))
+    det = raster.detect_ticks(pg, [], INSIDE)
+    assert det["x"]["coord"] == pytest.approx(BOTTOM, abs=1.2)
+    assert det["y"]["coord"] == pytest.approx(LEFT, abs=1.2)
+    step = (259.2 - LEFT) / 5
+    assert det["x"]["major"] == pytest.approx([LEFT + k * step for k in range(6)], abs=0.5)
+    assert len(det["y"]["major"]) == 6
+
+
 def test_clip_keeps_long_lines_only():
     box = (0, 0, 100, 100)
     assert vector._clip((-50, 10, 150, 10), box) == (0, 10, 100, 10)
