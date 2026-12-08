@@ -316,13 +316,17 @@ def legend_templates(page, box, zoom: float, size_pt=(1.0, 12.0)) -> list[dict]:
     comps.sort(key=lambda i: cen[i][1])
     rows: list[list[int]] = []
     for i in comps:
-        if rows and abs(cen[i][1] - np.mean([cen[j][1] for j in rows[-1]])) < 0.5 * st[i][3]:
+        # tolerance from the taller of the two: a thin dash of a dashed legend
+        # line a pixel off the marker centre must not start a row of its own
+        tol = 0.5 * max(st[i][3], max((st[j][3] for j in rows[-1]), default=0)) if rows else 0
+        if rows and abs(cen[i][1] - np.mean([cen[j][1] for j in rows[-1]])) < tol:
             rows[-1].append(i)
         else:
             rows.append([i])
     out = []
     for row in rows:
-        i = min(row, key=lambda j: st[j][0])
+        hmax = max(st[j][3] for j in row)
+        i = min((j for j in row if st[j][3] >= 0.5 * hmax), key=lambda j: st[j][0])  # not a line dash
         x, y, w, h, _ = st[i]
         sub = _crop_component(R, lab, i, st)
         if w > 1.6 * h:

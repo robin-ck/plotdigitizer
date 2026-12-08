@@ -1,5 +1,8 @@
 """Command line interface.
 
+    <pdf> may also be a plot image (PNG, JPEG, TIFF, ...): it becomes a one-page
+    PDF, figure 1, raster; list-figures prints its page size in PDF pt.
+
     plotdigitizer list-figures <pdf>
     plotdigitizer digitize <pdf> --card figure_card.json [--out out]
     plotdigitizer reimport <corrected_wpd.json|.tar> <figdir> [--panel b]
@@ -55,7 +58,14 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "list-figures":
         from .find_figures import find_figures
-        figs = find_figures(args.pdf)
+        from .imageinput import image_figure, image_to_pdf, is_image_path
+        if is_image_path(args.pdf):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                info = image_to_pdf(args.pdf, f"{td}/x.pdf")
+            figs = [image_figure(info["page_size"]) | {"image_px": info["image_px"]}]
+        else:
+            figs = find_figures(args.pdf)
         if args.json:
             print(json.dumps(figs, indent=2, ensure_ascii=False))
         else:
@@ -96,8 +106,16 @@ def _ticks(args) -> int:
     from . import ticklabels, vector
     bbox = _box(args.bbox)
     exclude = [_box(e) for e in args.exclude]
-    page, drawings = vector.page_drawings(args.pdf, args.page)
-    det = vector.detect_ticks(drawings, bbox, exclude=exclude)
+    import tempfile
+
+    from .imageinput import ensure_pdf
+    tmp = tempfile.TemporaryDirectory()
+    page, drawings = vector.page_drawings(ensure_pdf(args.pdf, tmp.name), args.page)
+    from . import raster
+    if raster.is_raster_region(page, bbox):
+        det = raster.detect_ticks(page, drawings, bbox, exclude=exclude)
+    else:
+        det = vector.detect_ticks(drawings, bbox, exclude=exclude)
     res = ticklabels.read_tick_labels(page, bbox, det, exclude=exclude, ocr=args.ocr)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))

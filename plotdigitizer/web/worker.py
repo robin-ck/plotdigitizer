@@ -10,7 +10,16 @@ import json
 from pathlib import Path
 
 
-def inspect_pdf(pdf: str, max_pages: int) -> dict:
+def image_to_pdf(src: str, dst: str) -> dict:
+    """Wrap an uploaded image into a one-page PDF (decoded here, not in the server)."""
+    from ..imageinput import image_to_pdf as convert
+    try:
+        return convert(src, dst)
+    except ValueError as e:
+        return {"_error": str(e), "_status": 400}
+
+
+def inspect_pdf(pdf: str, max_pages: int, from_image: bool = False) -> dict:
     import pymupdf
     try:
         doc = pymupdf.open(pdf)
@@ -23,6 +32,11 @@ def inspect_pdf(pdf: str, max_pages: int) -> dict:
     if doc.page_count > max_pages:
         return {"_error": f"too many pages ({doc.page_count} > {max_pages})", "_status": 413}
     sizes = [[round(p.rect.width, 3), round(p.rect.height, 3)] for p in doc]
+    if from_image:  # no caption to find: the whole image is figure 1
+        from ..imageinput import image_figure
+        f = image_figure(sizes[0]) | {"supported": True}
+        f.pop("caption_bbox")
+        return {"n_pages": 1, "page_sizes": sizes, "figures": [f], "source": "image"}
     from ..find_figures import find_figures
     try:
         figs = find_figures(pdf)
