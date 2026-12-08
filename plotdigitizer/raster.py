@@ -118,7 +118,7 @@ def _runs(mask_1d: np.ndarray) -> list[tuple[int, int]]:
 
 
 def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
-                    tick_max_pt: float = 6.0, exclude: Sequence[Sequence[float]] = ()) -> tuple[list[tuple], np.ndarray]:
+                    tick_max_pt: float | None = None, exclude: Sequence[Sequence[float]] = ()) -> tuple[list[tuple], np.ndarray]:
     """Axis lines and ticks found in the pixels, as ``(x0, y0, x1, y1)`` in pt.
 
     Ticks are short, thin, isolated strokes leaving a line on either side
@@ -130,6 +130,8 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
     ink = R.ink.astype(np.uint8)
     used = np.zeros_like(ink, dtype=bool)
     span = {"x": (bbox[2] - bbox[0]) * R.zoom, "y": (bbox[3] - bbox[1]) * R.zoom}
+    # same limit as vector.find_axis (longer ticks on plots scaled up), plus slack
+    tmax = {o: tick_max_pt or max(6.0, min(12.0, 0.05 * span[o] / R.zoom) + 0.5) for o in span}
     lines = {"x": [], "y": []}     # (a0, a1, lo, hi) in px: thickness range, extent
     for orient in ("x", "y"):
         L = int(min_frac * span[orient])
@@ -141,7 +143,7 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
         for i in range(1, n):
             x, y, w, h, _ = st[i]
             thick = h if orient == "x" else w
-            if thick > max(4, 2.5 * R.zoom):       # a filled area, not a line
+            if thick > max(4, 3.5 * R.zoom):       # a filled area, not a line (axes up to ~3 pt)
                 continue
             px0, py0 = R.pt(x, y)
             px1, py1 = R.pt(x + w - 1, y + h - 1)
@@ -157,7 +159,7 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
             else:
                 p0, p1 = R.pt(c, lo), R.pt(c, hi)
             segs.append((float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1])))
-            ticks = _snap_lengths(_line_ticks(ink, R.zoom, orient, a0, a1, lo, hi, tick_max_pt, used))
+            ticks = _snap_lengths(_line_ticks(ink, R.zoom, orient, a0, a1, lo, hi, tmax[orient], used))
             other = lines["y" if orient == "x" else "x"]
             ticks += _corner_ticks(ticks, lo, hi, other)
             for pc, length, sgn in ticks:
@@ -177,7 +179,8 @@ def _line_ticks(ink, zoom, orient, a0, a1, lo, hi, tick_max_pt, used) -> list[tu
     A = ink if orient == "x" else ink.T      # rows = perpendicular direction
     U = used if orient == "x" else used.T
     tmax = int(tick_max_pt * zoom)
-    tick_w = max(3, int(round(1.3 * zoom)))
+    # ticks are usually as thick as the axis line they sit on
+    tick_w = max(3, int(round(1.3 * zoom)), a1 - a0 + 3)
     minlen = max(2, int(round(0.8 * zoom)))
     out = []
     for sgn in (-1, 1):
@@ -254,9 +257,10 @@ def axis_segments(page, drawings, bbox, exclude=(), R: Render | None = None) -> 
     vsegs = vector.stroke_segments(drawings, bbox, exclude=exclude)
 
     def has(segs, o):
+        # an axis line without ticks (vector frame over an embedded image) is
+        # not enough: the ticks may only be in the pixels
         try:
-            vector.find_axis(segs, bbox, o, 10 ** 6)
-            return True
+            return len(vector.find_axis(segs, bbox, o, 10 ** 6).ticks) >= 2
         except vector.AxisError:
             return False
 
