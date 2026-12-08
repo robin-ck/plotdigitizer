@@ -14,6 +14,7 @@ from . import validate as V
 from . import vector, wpd
 from .export import write_points_csv
 from .figure_card import validate_card
+from .imageinput import image_to_pdf, is_image_path
 from .log import EventLog
 
 
@@ -114,6 +115,13 @@ def digitize(pdf_path: str, card: dict, out_root: str | Path = "out", reset_log:
         logp.unlink()
     log = EventLog(logp)
     log(source, "run_start", pdf=str(pdf_path), citekey=card["paper"]["citekey"], figure=card["figure"]["number"])
+    if is_image_path(pdf_path):   # plot image: wrap into source.pdf, always raster
+        image = pdf_path
+        pdf_path = str(outdir / "source.pdf")
+        info = image_to_pdf(image, pdf_path)
+        if card["figure"].get("kind", "vector") == "vector":
+            card["figure"]["kind"] = "raster"
+        log(source, "image_input", image=str(image), **info)
     panels = extract(pdf_path, card, log)
     res = finalize(card, panels, outdir, pdf_path, log, export_wpd=export_wpd)
     (outdir / "figure_card.json").write_text(json.dumps(card, indent=2, ensure_ascii=False), encoding="utf-8")

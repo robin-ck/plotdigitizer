@@ -1,10 +1,11 @@
-// Screen 1: upload a PDF, and the session view listing its figures and results.
+// Screen 1: upload a PDF or a plot image, and the session view listing its figures and results.
 
 import { api } from "./api.js";
 import { h, clear, fmtDate, busy, errorBox, setHeader } from "./ui.js";
 import { svgEl } from "./svgview.js";
 import { go, routes } from "./router.js";
 
+const ACCEPT_RE = /\.(pdf|png|jpe?g|tiff?|bmp|gif|webp)$/i;
 const LAST_KEY = "plotdigitizer:last-session";
 function remember(token) { try { localStorage.setItem(LAST_KEY, token); } catch { /* storage unavailable */ } }
 function recall() { try { return localStorage.getItem(LAST_KEY); } catch { return null; } }
@@ -13,7 +14,7 @@ function uploadForm(onDone) {
   let file = null;
   const status = h("p", { class: "status", "aria-live": "polite" });
   const errSlot = h("div");
-  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", class: "visually-hidden", id: "pdf-file" });
+  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,image/png,image/jpeg,image/tiff,image/bmp,image/gif,image/webp,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.gif,.webp", class: "visually-hidden", id: "pdf-file" });
   const fileName = h("div", { class: "file-name", "aria-live": "polite" });
   const citekey = h("input", { id: "citekey", name: "citekey", placeholder: "e.g. Bastviken2008", autocomplete: "off" });
   const submit = h("button", { type: "submit", class: "btn primary big", disabled: true }, "Upload and find figures");
@@ -21,24 +22,24 @@ function uploadForm(onDone) {
   const setFile = (f) => {
     clear(errSlot);
     if (!f) return;
-    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
-      errSlot.appendChild(errorBox("Please choose a PDF file."));
+    if (!ACCEPT_RE.test(f.name) && f.type !== "application/pdf" && !/^image\//.test(f.type)) {
+      errSlot.appendChild(errorBox("Please choose a PDF or an image file (PNG, JPEG, TIFF)."));
       return;
     }
     file = f;
     fileName.textContent = `${f.name} (${(f.size / 1048576).toFixed(1)} MB)`;
-    if (!citekey.value) citekey.value = f.name.replace(/\.pdf$/i, "").replace(/[^\w.-]+/g, "_");
+    if (!citekey.value) citekey.value = f.name.replace(ACCEPT_RE, "").replace(/[^\w.-]+/g, "_");
     submit.disabled = false;
   };
   fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
 
   const drop = h("div", { class: "dropzone" },
     svgIcon(),
-    h("div", { style: { fontSize: "15px" } }, "Drop a PDF here"),
+    h("div", { style: { fontSize: "15px" } }, "Drop a PDF or a plot image here"),
     h("label", { for: "pdf-file", class: "btn outline-primary", tabindex: "0", role: "button",
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } } }, "Choose file"),
     fileInput, fileName,
-    h("div", { class: "small" }, "PDF only · the whole session is deleted after 7 days"));
+    h("div", { class: "small" }, "PDF, PNG, JPEG or TIFF · the whole session is deleted after 7 days"));
   ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", (e) => setFile(e.dataTransfer.files[0]));
@@ -60,7 +61,7 @@ function uploadForm(onDone) {
       submit.disabled = false;
     }
   } },
-    h("h1", {}, "Upload a paper"), drop,
+    h("h1", {}, "Upload a paper or plot image"), drop,
     h("div", { class: "field" }, h("label", { for: "citekey" }, "Citekey"), citekey,
       h("span", { class: "hint" }, "Used in the CSV to trace every value back to the paper.")),
     submit, status, errSlot);
@@ -79,7 +80,7 @@ export async function renderUpload(app) {
   const right = h("section", { class: "col-right" },
     h("h2", {}, "How it works"),
     h("ol", { class: "muted", style: { margin: 0, paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "6px" } },
-      h("li", {}, "Upload a PDF. The figures in it are listed with their page."),
+      h("li", {}, "Upload a PDF or a plot image (PNG, JPEG, TIFF). The figures in a PDF are listed with their page; an image is one figure."),
       h("li", {}, "Set up a figure: draw a box around each plot panel and its legend, and type the axis tick values."),
       h("li", {}, "Review the extracted points next to the original, correct them, validate, and download the CSV.")),
     h("p", { class: "muted" }, "Each upload gets a private link. Nothing is shared between sessions, and everything is deleted after 7 days."),
@@ -136,7 +137,7 @@ export async function renderSession(app, { token }) {
       h("h2", {}, "Results"),
       (s.results || []).length ? resList : h("p", { class: "muted small" }, "No figure processed yet."),
       (s.results || []).length ? h("a", { class: "btn primary", href: api.allCsvUrl(token), download: "" }, "Download all (CSV)") : null),
-    h("p", {}, h("a", { href: "#/" }, "Upload another PDF")));
+    h("p", {}, h("a", { href: "#/" }, "Upload another file")));
 
   // right column: figures
   const grid = h("div", { class: "fig-grid" });

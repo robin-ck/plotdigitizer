@@ -18,6 +18,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from ..imageinput import sniff
 from .config import Config
 from .jobs import JobFailed, JobManager, JobTimeout
 from .ratelimit import RateLimiter, client_ip
@@ -181,20 +182,25 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if await asyncio.to_thread(store.disk_usage) > cfg.disk_cap_gb * 1e9:
             raise HTTPException(507, "the server is full right now, please try again later")
         max_bytes = int(cfg.max_upload_mb * 1024 * 1024)
-        head = await file.read(5)
-        if head != b"%PDF-":
-            raise HTTPException(400, "please upload a PDF file")
+        head = await file.read(16)
+        kind = sniff(head)
+        if kind is None:
+            raise HTTPException(400, "please upload a PDF or an image (PNG, JPEG, TIFF)")
         token, d = store.create(citekey or Path(file.filename or "").stem)
         try:
             size = len(head)
-            with open(d / "paper.pdf", "wb") as f:
+            target = d / ("paper.pdf" if kind == "pdf" else "upload.img")
+            with open(target, "wb") as f:
                 f.write(head)
                 while chunk := await file.read(1 << 20):
                     size += len(chunk)
                     if size > max_bytes:
                         raise HTTPException(413, f"file larger than {cfg.max_upload_mb:g} MB")
                     f.write(chunk)
-            info = await job("inspect_pdf", str(d / "paper.pdf"), cfg.max_pages)
+            if kind == "image":
+                await job("image_to_pdf", str(target), str(d / "paper.pdf"))
+                target.unlink()
+            info = await job("inspect_pdf", str(d / "paper.pdf"), cfg.max_pages, kind == "image")
         except BaseException:
             store.delete(token)
             raise

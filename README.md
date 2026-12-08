@@ -41,7 +41,7 @@ Output per figure in `out/<citekey>/fig<N>/`: `points.csv`, `points_sheet.csv`
 
 ## Web interface
 
-A browser interface for other researchers: upload a PDF, set up a figure by
+A browser interface for other researchers: upload a PDF or a plot image, set up a figure by
 drawing boxes on the page, review the extracted points next to the original
 and download the CSV. No Figure Card JSON needed.
 
@@ -87,6 +87,23 @@ row (right of the marker, else left; stops at the next marker in multi-column
 legends) is read as the series name: PDF text layer first, Tesseract OCR as
 fallback (same `ocr` extra). OCR names are highlighted for checking; typed
 names are never overwritten.
+
+## Plot images as input
+
+Every command and the web upload also take a plot image (PNG, JPEG, TIFF, BMP,
+GIF, WebP) instead of a PDF. The image is wrapped into a one-page PDF
+(`source.pdf` in the figure folder) and goes through stage 5 as figure 1,
+page 1; `figure.kind` defaults to `raster`. The page is sized to a printed
+figure (DPI metadata if set, else 150 dpi, long side 4 to 7 inches), because
+the raster limits for tick length and marker size are in points. Card boxes
+are in the points of that page: `plotdigitizer list-figures plot.png` prints
+its size. Transparent backgrounds become white; images above 60 megapixels
+are refused.
+
+```bash
+plotdigitizer list-figures plot.png
+plotdigitizer digitize plot.png --card plot_card.json --out out
+```
 
 ## Raster figures (stage 5)
 
