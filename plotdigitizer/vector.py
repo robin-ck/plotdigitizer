@@ -20,6 +20,8 @@ Positions are always measured here; tick VALUES come from the Figure Card.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -221,6 +223,8 @@ def stroke_segments(drawings: Iterable[dict], bbox: Sequence[float], margin: flo
     """All straight stroked segments (from ``l`` and stroked ``re``) near bbox."""
     x0, y0, x1, y1 = bbox
     X0, Y0, X1, Y1 = x0 - margin, y0 - margin, x1 + margin, y1 + margin
+    box = (X0, Y0, X1, Y1)
+    clip_min = 0.3 * min(x1 - x0, y1 - y0)
     segs = []
     for d in drawings:
         if "s" not in d["type"] and d["type"] != "f":
@@ -239,16 +243,45 @@ def stroke_segments(drawings: Iterable[dict], bbox: Sequence[float], margin: flo
                 q = it[1]
                 for s in ((q.x0, q.y0, q.x1, q.y0), (q.x1, q.y0, q.x1, q.y1),
                           (q.x0, q.y1, q.x1, q.y1), (q.x0, q.y0, q.x0, q.y1)):
-                    if (_seg_in(s, (X0, Y0, X1, Y1)) and not _seg_excluded(s, exclude)
-                            and not _seg_excluded(s, mboxes, pad=0.0)):
-                        segs.append(s)
+                    _keep_seg(segs, s, box, exclude, mboxes, clip_min)
                 continue
             else:
                 continue
-            if (_seg_in(s, (X0, Y0, X1, Y1)) and not _seg_excluded(s, exclude)
-                    and not _seg_excluded(s, mboxes, pad=0.0)):
-                segs.append(s)
+            _keep_seg(segs, s, box, exclude, mboxes, clip_min)
     return segs
+
+
+def _keep_seg(segs, s, box, exclude, mboxes, clip_min):
+    """Append ``s`` if it lies in ``box``. A long line that leaves the box (the
+    user's box cuts the frame) is kept clipped to it; short pieces are not, so
+    a clipped curve never turns into a fake tick."""
+    if not _seg_in(s, box):
+        c = _clip(s, box)
+        if c is None or math.hypot(c[2] - c[0], c[3] - c[1]) < clip_min:
+            return
+        s = c
+    if not _seg_excluded(s, exclude) and not _seg_excluded(s, mboxes, pad=0.0):
+        segs.append(s)
+
+
+def _clip(s, b):
+    """Liang-Barsky clip of segment ``s`` to box ``b``; None if outside."""
+    x0, y0, x1, y1 = s
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - b[0]), (dx, b[2] - x0), (-dy, y0 - b[1]), (dy, b[3] - y0)):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        r = q / p
+        if p < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 > t1:
+            return None
+    return (x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy)
 
 
 def _seg_in(s, b):
@@ -274,16 +307,21 @@ class AxisLine:
 
 
 def find_axis(segs: list[tuple], bbox: Sequence[float], orient: str, n_values: int,
-              side: str | None = None, tick_max: float = 4.5, min_frac: float = 0.4) -> AxisLine:
+              side: str | None = None, tick_max: float | None = None, min_frac: float = 0.4) -> AxisLine:
     """Find the axis line with its attached short tick segments.
 
     ``orient='x'``: horizontal axis line, vertical ticks; tick position = x of the
     tick's middle. ``orient='y'``: vertical axis line, horizontal ticks.
     Among several candidate lines (bottom/top spine) the one with the most ticks
-    wins, ``side`` breaks ties / forces the choice.
+    wins, ``side`` forces the choice; equal counts go to the bottom / left
+    line (the usual place of the labelled axis when ticks are mirrored).
+    ``tick_max`` defaults to 4.5 pt, more for large plots (5 % of the span, at
+    most 12 pt): figures scaled up in the PDF have longer ticks.
     """
     x0, y0, x1, y1 = bbox
     span = (x1 - x0) if orient == "x" else (y1 - y0)
+    if tick_max is None:
+        tick_max = max(4.5, min(12.0, 0.05 * span))
     tol = 0.05
     lines = []
     shorts = []
@@ -335,7 +373,9 @@ def find_axis(segs: list[tuple], bbox: Sequence[float], orient: str, n_values: i
         best = cands[0]
     else:
         # most ticks; among equals prefer the one whose tick count matches the card
-        best = max(merged, key=lambda l: (len(l.ticks) >= n_values, -abs(len(l.ticks) - n_values), len(l.ticks)))
+        pref = 1.0 if orient == "x" else -1.0   # bottom (large y) / left (small x)
+        best = max(merged, key=lambda l: (len(l.ticks) >= n_values, -abs(len(l.ticks) - n_values),
+                                          len(l.ticks), pref * l.coord))
     return best
 
 

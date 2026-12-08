@@ -118,7 +118,7 @@ def _runs(mask_1d: np.ndarray) -> list[tuple[int, int]]:
 
 
 def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
-                    tick_max_pt: float = 6.0, exclude: Sequence[Sequence[float]] = ()) -> tuple[list[tuple], np.ndarray]:
+                    tick_max_pt: float | None = None, exclude: Sequence[Sequence[float]] = ()) -> tuple[list[tuple], np.ndarray]:
     """Axis lines and ticks found in the pixels, as ``(x0, y0, x1, y1)`` in pt.
 
     Ticks are short, thin, isolated strokes leaving a line on either side
@@ -130,6 +130,8 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
     ink = R.ink.astype(np.uint8)
     used = np.zeros_like(ink, dtype=bool)
     span = {"x": (bbox[2] - bbox[0]) * R.zoom, "y": (bbox[3] - bbox[1]) * R.zoom}
+    # same limit as vector.find_axis (longer ticks on plots scaled up), plus slack
+    tmax = {o: tick_max_pt or max(6.0, min(12.0, 0.05 * span[o] / R.zoom) + 0.5) for o in span}
     lines = {"x": [], "y": []}     # (a0, a1, lo, hi) in px: thickness range, extent
     for orient in ("x", "y"):
         L = int(min_frac * span[orient])
@@ -141,13 +143,20 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
         for i in range(1, n):
             x, y, w, h, _ = st[i]
             thick = h if orient == "x" else w
-            if thick > max(4, 2.5 * R.zoom):       # a filled area, not a line
+            if thick > max(4, 3.5 * R.zoom):       # a filled area, not a line (axes up to ~3 pt)
                 continue
             px0, py0 = R.pt(x, y)
             px1, py1 = R.pt(x + w - 1, y + h - 1)
             if vector._seg_excluded((float(px0), float(py0), float(px1), float(py1)), exclude):
                 continue                           # e.g. the axes of an inset
             lines[orient].append((y, y + h - 1, x, x + w - 1) if orient == "x" else (x, x + w - 1, y, y + h - 1))
+    panel_lines: set = set()
+    if not lines["x"] or not lines["y"]:
+        panel = _panel_edges(R, bbox, min_frac, exclude)
+        for orient in ("x", "y"):
+            if not lines[orient]:
+                lines[orient] = panel[orient]
+                panel_lines.update(panel[orient])
     segs: list[tuple] = []
     for orient in ("x", "y"):
         for a0, a1, lo, hi in lines[orient]:
@@ -157,7 +166,8 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
             else:
                 p0, p1 = R.pt(c, lo), R.pt(c, hi)
             segs.append((float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1])))
-            ticks = _snap_lengths(_line_ticks(ink, R.zoom, orient, a0, a1, lo, hi, tick_max_pt, used))
+            skip = int(round(1.5 * R.zoom)) if (a0, a1, lo, hi) in panel_lines else 0
+            ticks = _snap_lengths(_line_ticks(ink, R.zoom, orient, a0, a1, lo, hi, tmax[orient], used, skip))
             other = lines["y" if orient == "x" else "x"]
             ticks += _corner_ticks(ticks, lo, hi, other)
             for pc, length, sgn in ticks:
@@ -171,13 +181,61 @@ def raster_segments(R: Render, bbox: Sequence[float], min_frac: float = 0.3,
     return segs, used
 
 
-def _line_ticks(ink, zoom, orient, a0, a1, lo, hi, tick_max_pt, used) -> list[tuple[float, int, int]]:
-    """Ticks ``(position_px, length_px, side)`` along one axis line."""
+def _panel_edges(R: Render, bbox, min_frac, exclude) -> dict:
+    """Edges of a tinted plot panel as axis lines ``(a0, a1, lo, hi)`` in px.
+
+    ggplot2's default theme draws no axis line: a light grey panel with white
+    grid lines, ticks outside its edge. The panel is the largest light, nearly
+    solid region (grid lines closed); its edges play the axis lines."""
+    import cv2
+    tint = ((R.gray < 250) & ~R.ink).astype(np.uint8)
+    k = max(3, int(round(2.5 * R.zoom)) | 1)          # bridge white grid lines
+    tint = cv2.morphologyEx(tint, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(tint, connectivity=4)
+    W = (bbox[2] - bbox[0]) * R.zoom
+    H = (bbox[3] - bbox[1]) * R.zoom
+    best = None
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        if w < min_frac * W or h < min_frac * H or area < 0.85 * w * h:
+            continue
+        px0, py0 = R.pt(x, y)
+        px1, py1 = R.pt(x + w - 1, y + h - 1)
+        if vector._seg_excluded((float(px0), float(py0), float(px1), float(py1)), exclude):
+            continue
+        if best is None or area > best[4]:
+            best = (x, y, w, h, area)
+    if best is None:
+        return {"x": [], "y": []}
+    # edges where the panel fills most of the row / column (antialiased tick
+    # halos merged by the closing stick out of the bounding box)
+    x, y, w, h, _ = best
+    sub = tint[y:y + h, x:x + w].astype(bool)
+    rows = np.flatnonzero(sub.sum(axis=1) > 0.5 * w)
+    cols = np.flatnonzero(sub.sum(axis=0) > 0.5 * h)
+    if not len(rows) or not len(cols):
+        return {"x": [], "y": []}
+    x, x1 = x + int(cols[0]), x + int(cols[-1])
+    y, y1 = y + int(rows[0]), y + int(rows[-1])
+    # the antialiased border rows/columns were left out above: step back out
+    # to the true edge, so ticks at the panel corners stay inside the range
+    e = max(1, int(round(0.5 * R.zoom)))
+    x, y = max(x - e, 0), max(y - e, 0)
+    x1, y1 = min(x1 + e, R.gray.shape[1] - 1), min(y1 + e, R.gray.shape[0] - 1)
+    return {"x": [(y, y, x, x1), (y1, y1, x, x1)], "y": [(x, x, y, y1), (x1, x1, y, y1)]}
+
+
+def _line_ticks(ink, zoom, orient, a0, a1, lo, hi, tick_max_pt, used, skip=0) -> list[tuple[float, int, int]]:
+    """Ticks ``(position_px, length_px, side)`` along one axis line.
+
+    ``skip``: light rows allowed between line and tick (a tinted panel edge
+    has an antialiased border that is not ink)."""
     H, W = ink.shape
     A = ink if orient == "x" else ink.T      # rows = perpendicular direction
     U = used if orient == "x" else used.T
     tmax = int(tick_max_pt * zoom)
-    tick_w = max(3, int(round(1.3 * zoom)))
+    # ticks are usually as thick as the axis line they sit on
+    tick_w = max(3, int(round(1.3 * zoom)), a1 - a0 + 3)
     minlen = max(2, int(round(0.8 * zoom)))
     out = []
     for sgn in (-1, 1):
@@ -190,6 +248,13 @@ def _line_ticks(ink, zoom, orient, a0, a1, lo, hi, tick_max_pt, used) -> list[tu
         # run length from the line outward per column
         notink = ~band
         first_gap = np.where(notink.any(axis=0), notink.argmax(axis=0), len(rows))
+        if skip:
+            lead = np.where(band.any(axis=0), band.argmax(axis=0), len(rows))
+            for k in range(1, skip + 1):
+                sel = lead == k
+                if sel.any():
+                    nk = notink[k:, sel]
+                    first_gap[sel] = k + np.where(nk.any(axis=0), nk.argmax(axis=0), len(rows) - k)
         ok = (first_gap >= minlen) & (first_gap <= tmax)
         for r0, r1 in _runs(ok):
             if r1 - r0 + 1 > tick_w:                     # too wide: marker or diagonal line
@@ -254,9 +319,10 @@ def axis_segments(page, drawings, bbox, exclude=(), R: Render | None = None) -> 
     vsegs = vector.stroke_segments(drawings, bbox, exclude=exclude)
 
     def has(segs, o):
+        # an axis line without ticks (vector frame over an embedded image) is
+        # not enough: the ticks may only be in the pixels
         try:
-            vector.find_axis(segs, bbox, o, 10 ** 6)
-            return True
+            return len(vector.find_axis(segs, bbox, o, 10 ** 6).ticks) >= 2
         except vector.AxisError:
             return False
 
